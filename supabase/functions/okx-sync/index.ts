@@ -25,11 +25,7 @@ interface OkxCandle {
   l: string;
   c: string;
   vol: string;
-}
-
-interface SyncStateRow {
-  id: string;
-  last_bar_time: string | null;
+  confirm: string;
 }
 
 async function okxRequest(url: string): Promise<OkxCandle[]> {
@@ -53,6 +49,7 @@ async function okxRequest(url: string): Promise<OkxCandle[]> {
         l: r[3],
         c: r[4],
         vol: r[5],
+        confirm: r[8],
       }));
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
@@ -68,17 +65,8 @@ async function syncInterval(
 ): Promise<{ interval: string; inserted: number; bars: number; oldest: string | null }> {
   const cfg = INTERVAL_MAP[interval];
 
-  // Retoma do candle mais recente já armazenado (sem duplicar histórico antigo).
-  const { data: stateRows } = await supabase
-    .from("sync_state")
-    .select("id, last_bar_time")
-    .eq("source", "okx")
-    .eq("entity", "candles")
-    .eq("time_interval", interval)
-    .maybeSingle();
-  const state = (stateRows ?? null) as SyncStateRow | null;
-  const lastStoredTs = state?.last_bar_time ? new Date(state.last_bar_time).getTime() : 0;
-
+  // Rebusca toda a janela a cada execução: o upsert traz os candles novos e
+  // corrige os que foram salvos antes de fechar.
   const batch: Record<string, unknown>[] = [];
   let newestTs = 0;
   let oldestTs: number | null = null;
@@ -99,12 +87,8 @@ async function syncInterval(
     requests++;
     if (candles.length === 0) break;
 
-    let reachedStored = false;
     for (const c of candles) {
-      if (c.ts >= lastStoredTs && lastStoredTs > 0) {
-        reachedStored = true; // já temos estes dados
-        continue;
-      }
+      if (c.confirm !== "1") continue; // ignora candle ainda aberto
       batch.push({
         time_interval: interval,
         open_time: new Date(c.ts).toISOString(),
@@ -117,7 +101,6 @@ async function syncInterval(
       newestTs = Math.max(newestTs, c.ts);
       oldestTs = oldestTs === null ? c.ts : Math.min(oldestTs, c.ts);
     }
-    if (reachedStored && oldestTs === null) break;
 
     // Paginação: "after" retorna candles mais antigos que o valor informado.
     const oldestInPage = Math.min(...candles.map((c) => c.ts));
@@ -143,8 +126,8 @@ async function syncInterval(
         entity: "candles",
         time_interval: interval,
         last_synced_at: nowIso,
-        last_bar_time: newestTs ? new Date(newestTs).toISOString() : state?.last_bar_time ?? null,
-        rows_synced: (state ? 0 : 0) + batch.length,
+        last_bar_time: newestTs ? new Date(newestTs).toISOString() : null,
+        rows_synced: batch.length,
         last_error: null,
       },
       { onConflict: "source,entity,time_interval" }
