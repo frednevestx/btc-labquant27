@@ -1,0 +1,4 @@
+project_id = "btc-quant-lab"
+
+[functions.okx-sync]
+verify_jwt = true
