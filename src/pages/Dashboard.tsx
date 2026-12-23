@@ -7,7 +7,8 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { SectionGrid } from '@/components/ui/SectionGrid';
 import { INTEGRATIONS, DEFAULT_STRATEGY } from '@/config/defaults';
-import { SIGNAL_HISTORY, SIMULATED_OPERATIONS } from '@/services/mockData';
+import { supabase } from '@/services/supabase';
+import { fetchLive, fetchTicker, trendOf, usePolling, MODES, REFRESH_MS } from '@/services/market';
 
 const statusMap = {
   desconectado: { label: 'Aguardando conexão', tone: 'warning' as const },
@@ -26,7 +27,37 @@ const SECTIONS = [
   { to: '/configuracoes', label: 'Configurações', icon: Settings },
 ];
 
+async function count(table: 'signals' | 'simulated_operations') {
+  const { count: total, error } = await supabase.from(table).select('*', { count: 'exact', head: true });
+  if (error) throw new Error(error.message);
+  return total ?? 0;
+}
+
+async function loadTrends() {
+  return Promise.all(
+    MODES.map(async (m) => {
+      const [decide, filter] = await Promise.all([fetchLive(m.decide), fetchLive(m.filter)]);
+      const a = trendOf(decide, m.period);
+      return { ...m, trend: a === trendOf(filter, m.period) ? a : ('aguardar' as const) };
+    }),
+  );
+}
+
 export default function Dashboard() {
+  const ticker = usePolling(fetchTicker, 10_000);
+  const trends = usePolling(loadTrends, REFRESH_MS);
+  const db = usePolling(async () => ({ signals: await count('signals'), ops: await count('simulated_operations') }), REFRESH_MS);
+  const live = (p: { data: unknown; error: string | null }) =>
+    p.error ? { label: 'Sem resposta', tone: 'warning' as const }
+    : p.data ? statusMap.conectado
+    : { label: 'Verificando…', tone: 'info' as const };
+  const status: Record<string, { label: string; tone: 'warning' | 'info' | 'gain' }> = {
+    okx: live(ticker),
+    database: live(db),
+    'quant-engine': { label: 'Manual (local)', tone: 'info' },
+  };
+  const t = ticker.error ? null : ticker.data;
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -38,7 +69,7 @@ export default function Dashboard() {
       <Panel title="Status das integrações">
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {INTEGRATIONS.map((int) => {
-            const s = statusMap[int.status];
+            const s = status[int.id];
             return (
               <div key={int.id} className="rounded-md border border-ink-700 bg-ink-850 p-3.5">
                 <div className="flex items-center justify-between gap-2">
@@ -58,12 +89,27 @@ export default function Dashboard() {
       <section>
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">Indicadores de desempenho</h2>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard label="Preço BTC/USDT" value="—" hint="Aguardando conexão (OKX)" icon={CircleAlert} />
-          <StatCard label="Variação 24h" value="—" hint="Aguardando conexão (OKX)" />
-          <StatCard label="Sinais hoje" value="0" hint="Sem dados disponíveis" tone="info" />
-          <StatCard label="Operações simuladas" value="0" hint="Sem dados disponíveis" />
+          <StatCard label="Preço BTC/USDT" value={t ? `US$ ${t.price.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : '—'} hint={ticker.error ?? 'OKX · a cada 10 s'} icon={CircleAlert} />
+          <StatCard label="Variação 24h" value={t ? `${t.change24h.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}%` : '—'} hint="OKX" />
+          <StatCard label="Sinais registrados" value={db.data ? String(db.data.signals) : '—'} hint="Total no banco" tone="info" />
+          <StatCard label="Operações simuladas" value={db.data ? String(db.data.ops) : '—'} hint="Total no banco" />
         </div>
       </section>
+
+      <Panel title="Tendência por EMA · em estudo (não é recomendação)">
+        {trends.error ? <p className="text-xs text-loss-400">{trends.error}</p> : null}
+        <div className="grid gap-3 sm:grid-cols-2">
+          {(trends.data ?? []).map((m) => (
+            <div key={m.name} className="rounded-md border border-ink-700 bg-ink-850 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-medium text-slate-200">{m.name} · EMA {m.period}</span>
+                <StatusBadge label={m.trend.toUpperCase()} tone={m.trend === 'alta' ? 'gain' : m.trend === 'baixa' ? 'warning' : 'info'} />
+              </div>
+              <p className="mt-1.5 text-xs text-slate-600">Decide no {m.decide}, filtro no {m.filter}. Regra reprovada no backtest.</p>
+            </div>
+          ))}
+        </div>
+      </Panel>
 
       <div className="grid gap-4 xl:grid-cols-2">
         <Panel
@@ -111,9 +157,7 @@ export default function Dashboard() {
         <SectionGrid items={SECTIONS} />
       </section>
 
-      <p className="pb-2 text-center text-[11px] text-slate-700">
-        {SIGNAL_HISTORY.length > 0 ? '' : 'Fase 1 · Interface e navegação — sem motor de trading conectado. Nenhuma ordem real é executada.'}
-      </p>
+      <p className="pb-2 text-center text-[11px] text-slate-700">Somente monitoramento e estudo. Nenhuma ordem real é executada.</p>
     </div>
   );
 }

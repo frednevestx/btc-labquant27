@@ -1,4 +1,5 @@
 import type { Candle } from '@/services/candlesService';
+import { ema } from '@/services/market';
 
 interface CandleChartProps {
   candles: Candle[];
@@ -31,6 +32,19 @@ export function CandleChart({ candles }: CandleChartProps) {
     const price = lows + (highs - lows) * (1 - f);
     return { y: PAD_T + f * PRICE_H, price };
   });
+
+  const closes = candles.map((c) => c.close);
+  const lines = [
+    { period: 21, color: '#38bdf8' },
+    { period: 50, color: '#fbbf24' },
+  ].map((l) => ({
+    ...l,
+    points: ema(closes, l.period)
+      .slice(-visible.length)
+      // limita à área de preço
+      .map((v, i) => `${i * step + step / 2},${Math.min(PAD_T + PRICE_H, Math.max(PAD_T, yPrice(v)))}`)
+      .join(' '),
+  }));
 
   const first = visible[0];
   const last = visible[visible.length - 1];
@@ -74,6 +88,10 @@ export function CandleChart({ candles }: CandleChartProps) {
           );
         })}
 
+        {lines.map((l) => (
+          <polyline key={l.period} points={l.points} fill="none" stroke={l.color} strokeWidth={1.5} />
+        ))}
+
         <text x={4} y={PAD_T + 12} fill="#94a3b8" fontSize={11} fontFamily="monospace">
           {fmtPrice(highs)}
         </text>
@@ -84,6 +102,8 @@ export function CandleChart({ candles }: CandleChartProps) {
           {new Date(first.openTime).toLocaleDateString('pt-BR')} — {new Date(last.openTime).toLocaleDateString('pt-BR')}
         </span>
         <span className="flex items-center gap-3">
+          <span style={{ color: '#38bdf8' }}>EMA 21</span>
+          <span style={{ color: '#fbbf24' }}>EMA 50</span>
           <span className="flex items-center gap-1">
             <span className="inline-block h-2 w-2 rounded-sm bg-gain-500" /> alta
           </span>

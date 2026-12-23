@@ -5,36 +5,30 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { Panel } from '@/components/ui/Panel';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { CandleChart } from '@/components/charts/CandleChart';
-import { fetchCandles, fetchSyncInfo, triggerOkxSync } from '@/services/candlesService';
-import type { Candle, SyncInfo } from '@/services/candlesService';
+import { fetchSyncInfo, triggerOkxSync } from '@/services/candlesService';
+import { fetchLive, usePolling, REFRESH_MS } from '@/services/market';
+import type { SyncInfo } from '@/services/candlesService';
 
 const INTERVALS: TimeInterval[] = ['1H', '4H', '1D', '1W'];
 
 export default function MercadoBTC() {
   const [interval, setInterval] = useState<TimeInterval>('1H');
-  const [candles, setCandles] = useState<Candle[]>([]);
   const [syncInfo, setSyncInfo] = useState<SyncInfo | null>(null);
-  const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const live = usePolling(() => fetchLive(interval), REFRESH_MS, interval);
+  const candles = live.data ?? [];
+  const loading = !live.data && !live.error;
+  const error = live.error;
 
-  const load = useCallback(async (iv: TimeInterval) => {
-    setLoading(true);
-    const [candleRes, info] = await Promise.all([fetchCandles(iv), fetchSyncInfo()]);
-    setCandles(candleRes.candles);
-    setError(candleRes.error);
-    setSyncInfo(info);
-    setLoading(false);
-  }, []);
-
+  const load = useCallback(async () => setSyncInfo(await fetchSyncInfo()), []);
   useEffect(() => {
-    load(interval);
-  }, [interval, load]);
+    load();
+  }, [load]);
 
   const handleSync = async () => {
     setSyncing(true);
     await triggerOkxSync();
-    await load(interval);
+    await load();
     setSyncing(false);
   };
 
@@ -54,7 +48,7 @@ export default function MercadoBTC() {
         actions={
           <div className="flex items-center gap-2">
             <span className="hidden text-[11px] text-slate-600 sm:inline">
-              {lastSyncLabel ? `Última atualização: ${lastSyncLabel}` : 'Sem atualização registrada'}
+              {lastSyncLabel ? `Histórico salvo: ${lastSyncLabel}` : 'Sem histórico salvo'}
             </span>
             <button
               onClick={handleSync}
@@ -62,7 +56,7 @@ export default function MercadoBTC() {
               className="flex items-center gap-1.5 rounded-md border border-info-500/30 bg-info-500/10 px-3 py-1.5 text-xs text-info-300 transition-colors hover:bg-info-500/20 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              {syncing ? 'Atualizando…' : 'Atualizar'}
+              {syncing ? 'Salvando…' : 'Salvar histórico'}
             </button>
             <div className="flex items-center gap-1 rounded-md border border-ink-700 bg-ink-850 p-1">
               {INTERVALS.map((i) => (
@@ -89,7 +83,7 @@ export default function MercadoBTC() {
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <div className="panel p-4">
-          <span className="stat-label">Último fechamento</span>
+          <span className="stat-label">Preço atual</span>
           <p className={`stat-value mt-2 ${change === null ? 'text-slate-100' : change >= 0 ? 'text-gain-400' : 'text-loss-400'}`}>
             {last ? `US$ ${last.close.toLocaleString('pt-BR', { maximumFractionDigits: 2 })}` : '—'}
           </p>
@@ -126,7 +120,7 @@ export default function MercadoBTC() {
         </div>
       </div>
 
-      <Panel title="Gráfico BTC/USDT" subtitle={`Temporalidade ${interval} · candles reais (OKX)`}>
+      <Panel title="Gráfico BTC/USDT" subtitle={`Temporalidade ${interval} · OKX a cada 1 min · EMA 21 e 50`}>
         {loading ? (
           <div className="flex h-[420px] items-center justify-center">
             <p className="text-sm text-slate-500">Carregando dados…</p>
@@ -137,7 +131,7 @@ export default function MercadoBTC() {
           <EmptyState
             kind="sem_dados"
             title="Sem dados disponíveis"
-            description={`Nenhum candle armazenado para a temporalidade ${interval}. Clique em "Atualizar" para coletar da OKX.`}
+            description={`A OKX não respondeu para a temporalidade ${interval}.`}
           />
         )}
       </Panel>
